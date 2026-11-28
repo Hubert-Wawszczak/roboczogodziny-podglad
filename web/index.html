@@ -33,7 +33,18 @@
     <section id="claude" class="panel guide" hidden>
       <p class="kicker">MCP</p>
       <h1>Podłączenie do Claude</h1>
-      <p class="lede">Serwer nazywa się roboczogodziny. Czyta ten sam zrzut i odpowiada Claude przez standardowe wejście i wyjście. Nie otwiera portu. Pusta godzina zostaje pusta.</p>
+      <p class="lede">Serwer nazywa się roboczogodziny. Czyta ten sam zrzut. Pusta godzina zostaje pusta. Hostowane API MCP jest pod adresem <code>/api/mcp</code> na tej stronie.</p>
+      <h2>Claude przez adres</h2>
+      <p>W <code>claude_desktop_config.json</code> dopisz adres, a potem całkowicie zamknij Claude Desktop i otwórz go ponownie. Na żywej stronie to:</p>
+      <pre><code>{
+  "mcpServers": {
+    "roboczogodziny": {
+      "url": "https://roboczogodziny.apps.grok.bot/api/mcp"
+    }
+  }
+}</code></pre>
+      <p>Narzędzia tego API to <code>info</code>, <code>szukaj</code> i <code>suma</code>. Pojedyncze wiersze adresów leśnych zostają w lokalnym serwerze, bo jest ich zbyt dużo na jedno wywołanie.</p>
+      <h2>Lokalny proces</h2>
       <p>Repozytorium: <a href="https://github.com/Hubert-Wawszczak/roboczogodziny-podglad">Hubert-Wawszczak/roboczogodziny-podglad</a>. W jego katalogu:</p>
       <pre><code>python3 -m pip install -r mcp/requirements.txt</code></pre>
       <p>Potrzebny jest Python 3.10 albo nowszy oraz pakiet <code>mcp</code> w wersji 2.</p>
