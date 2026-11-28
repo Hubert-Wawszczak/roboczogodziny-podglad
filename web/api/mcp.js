@@ -1,9 +1,6 @@
-import { readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-
-const INDEX_PATH = join(dirname(fileURLToPath(import.meta.url)), "../data/api-index.json");
 const SEARCH_LIMIT = 50;
+const MAX_BODY = 65536;
+const PUBLIC_INDEX = "https://roboczogodziny.apps.grok.bot/data/api-index.json";
 let cached = null;
 
 function fold(value) {
@@ -18,8 +15,14 @@ function fold(value) {
     .trim();
 }
 
-async function loadIndex() {
-  if (!cached) cached = JSON.parse(await readFile(INDEX_PATH, "utf8"));
+async function loadIndex(request) {
+  if (cached) return cached;
+  const origin = new URL(request.url).origin;
+  const local = new URL("/data/api-index.json", origin).href;
+  let response = await fetch(local);
+  if (!response.ok && local !== PUBLIC_INDEX) response = await fetch(PUBLIC_INDEX);
+  if (!response.ok) throw new Error("brak katalogu");
+  cached = await response.json();
   return cached;
 }
 
@@ -85,8 +88,8 @@ const TOOLS = [
   },
 ];
 
-async function callTool(name, args) {
-  const index = await loadIndex();
+async function callTool(request, name, args) {
+  const index = await loadIndex(request);
   const query = args && typeof args === "object" ? args : {};
   if (String(query.tekst || "").length > 200) return toolResult({ blad: "Tekst jest za długi." }, true);
   if (name === "info") {
@@ -119,67 +122,91 @@ async function callTool(name, args) {
   return toolResult({ blad: "Nie ma takiego narzędzia." }, true);
 }
 
-function rpcResult(id, result) {
-  return Response.json({ jsonrpc: "2.0", id, result }, { headers: { "cache-control": "no-store" } });
-}
-
-function rpcError(id, code, message) {
-  return Response.json(
-    { jsonrpc: "2.0", id, error: { code, message } },
-    { status: 200, headers: { "cache-control": "no-store" } },
-  );
-}
-
-export async function GET() {
-  return Response.json({
-    name: "roboczogodziny",
-    transport: "mcp",
-    endpoint: "/api/mcp",
-    tools: TOOLS.map((tool) => tool.name),
+function jsonResponse(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", "cache-control": "no-store" },
   });
 }
 
+function rpcError(id, code, message, status = 200) {
+  return jsonResponse({ jsonrpc: "2.0", id, error: { code, message } }, status);
+}
+
+function preferJson(request) {
+  const accept = (request.headers.get("accept") || "").toLowerCase();
+  if (!accept || accept.includes("*/*") || accept.includes("application/json")) return true;
+  if (accept.includes("text/event-stream")) return false;
+  return null;
+}
+
+function reply(request, payload, status = 200) {
+  const json = preferJson(request);
+  if (json === null) return new Response(null, { status: 406, headers: { allow: "POST" } });
+  if (json) return jsonResponse(payload, status);
+  const body = `event: message\ndata: ${JSON.stringify(payload)}\n\n`;
+  return new Response(body, {
+    status,
+    headers: { "content-type": "text/event-stream", "cache-control": "no-store" },
+  });
+}
+
+function protocolVersion(params) {
+  const requested = String(params?.protocolVersion || "");
+  return /^\d{4}-\d{2}-\d{2}$/.test(requested) ? requested : "2025-03-26";
+}
+
+export async function GET() {
+  return new Response(null, { status: 405, headers: { allow: "POST" } });
+}
+
 export async function POST(request) {
-  let body;
+  const declared = Number(request.headers.get("content-length") || 0);
+  if (Number.isFinite(declared) && declared > MAX_BODY) {
+    return new Response("Za duże żądanie.", { status: 413 });
+  }
+  const type = (request.headers.get("content-type") || "").toLowerCase();
+  if (!type.includes("application/json")) {
+    return rpcError(null, -32600, "Treść musi być JSON.", 415);
+  }
+  const raw = await request.text();
+  if (raw.length > MAX_BODY) return new Response("Za duże żądanie.", { status: 413 });
+  let message;
   try {
-    body = await request.json();
+    message = JSON.parse(raw);
   } catch {
     return rpcError(null, -32700, "Nieczytelny JSON.");
   }
-  const messages = Array.isArray(body) ? body.slice(0, 20) : [body];
-  const responses = [];
-  for (const message of messages) {
-    if (!message || message.jsonrpc !== "2.0" || typeof message.method !== "string") {
-      responses.push({ jsonrpc: "2.0", id: message?.id ?? null, error: { code: -32600, message: "Niepoprawne żądanie." } });
-      continue;
-    }
-    if (message.id === undefined) continue;
-    const { id, method, params } = message;
-    if (method === "initialize") {
-      responses.push({
-        jsonrpc: "2.0",
-        id,
-        result: {
-          protocolVersion: params?.protocolVersion || "2025-03-26",
-          capabilities: { tools: {} },
-          serverInfo: { name: "roboczogodziny", version: "1" },
-          instructions: "Zrzut roboczogodzin. Pusta godzina zostaje pusta.",
-        },
-      });
-    } else if (method === "ping") {
-      responses.push({ jsonrpc: "2.0", id, result: {} });
-    } else if (method === "tools/list") {
-      responses.push({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
-    } else if (method === "tools/call") {
-      const result = await callTool(params?.name, params?.arguments);
-      responses.push({ jsonrpc: "2.0", id, result });
-    } else {
-      responses.push({ jsonrpc: "2.0", id, error: { code: -32601, message: "Nieznana metoda." } });
+  if (Array.isArray(message) || !message || typeof message !== "object") {
+    return rpcError(null, -32600, "Oczekiwano jednego komunikatu JSON-RPC.");
+  }
+  if (message.jsonrpc !== "2.0" || typeof message.method !== "string") {
+    return rpcError(message.id ?? null, -32600, "Niepoprawne żądanie.");
+  }
+  if (message.id === undefined) return new Response(null, { status: 202 });
+
+  const { id, method, params } = message;
+  if (method === "initialize") {
+    return reply(request, {
+      jsonrpc: "2.0",
+      id,
+      result: {
+        protocolVersion: protocolVersion(params),
+        capabilities: { tools: {} },
+        serverInfo: { name: "roboczogodziny", version: "1" },
+        instructions: "Zrzut roboczogodzin. Pusta godzina zostaje pusta. Logowanie nie jest potrzebne.",
+      },
+    });
+  }
+  if (method === "ping") return reply(request, { jsonrpc: "2.0", id, result: {} });
+  if (method === "tools/list") return reply(request, { jsonrpc: "2.0", id, result: { tools: TOOLS } });
+  if (method === "tools/call") {
+    try {
+      const result = await callTool(request, params?.name, params?.arguments);
+      return reply(request, { jsonrpc: "2.0", id, result });
+    } catch {
+      return rpcError(id, -32603, "Katalog jest chwilowo niedostępny.");
     }
   }
-  if (!responses.length) return new Response(null, { status: 202 });
-  if (Array.isArray(body)) return Response.json(responses, { headers: { "cache-control": "no-store" } });
-  const first = responses[0];
-  if (first.error) return rpcError(first.id, first.error.code, first.error.message);
-  return rpcResult(first.id, first.result);
+  return rpcError(id, -32601, "Nieznana metoda.");
 }

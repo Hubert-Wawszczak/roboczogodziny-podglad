@@ -14,11 +14,32 @@ const TYPES = {
   ".svg": "image/svg+xml",
 };
 
+const MAX_BODY = 65536;
+
 function requestFrom(req) {
   const chunks = [];
+  let size = 0;
+  let settled = false;
   return new Promise((resolve, reject) => {
-    req.on("data", (chunk) => chunks.push(chunk));
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > MAX_BODY) {
+        req.pause();
+        const error = new Error("too-large");
+        error.status = 413;
+        fail(error);
+        return;
+      }
+      chunks.push(chunk);
+    });
     req.on("end", () => {
+      if (settled) return;
+      settled = true;
       const body = Buffer.concat(chunks);
       const url = new URL(req.url || "/", `http://127.0.0.1:${PORT}`);
       resolve(new Request(url, {
@@ -27,7 +48,7 @@ function requestFrom(req) {
         body: req.method === "GET" || req.method === "HEAD" ? undefined : body,
       }));
     });
-    req.on("error", reject);
+    req.on("error", fail);
   });
 }
 
@@ -40,10 +61,17 @@ async function send(res, response) {
 const server = createServer(async (req, res) => {
   const url = new URL(req.url || "/", `http://127.0.0.1:${PORT}`);
   if (url.pathname === "/api/mcp") {
-    const request = await requestFrom(req);
+    let request;
+    try {
+      request = await requestFrom(req);
+    } catch (error) {
+      res.writeHead(error.status || 400);
+      res.end(error.status === 413 ? "Za duże żądanie." : "");
+      return;
+    }
     if (req.method === "GET") return send(res, await GET(request));
     if (req.method === "POST") return send(res, await POST(request));
-    res.writeHead(405, { allow: "GET, POST" });
+    res.writeHead(405, { allow: "POST" });
     res.end();
     return;
   }
