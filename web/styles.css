@@ -129,6 +129,17 @@ td { color: #e2e8f0; }
   cursor: pointer;
 }
 .pager button:disabled { opacity: 0.4; cursor: default; }
+.export {
+  margin-top: 0.7rem;
+  padding: 0.45rem 0.85rem;
+  color: #042f2e;
+  background: #34d399;
+  border: 0;
+  border-radius: 10px;
+  cursor: pointer;
+  font: inherit;
+}
+.export:disabled { opacity: 0.4; cursor: default; background: #64748b; color: #e2e8f0; }
 .filters { display: grid; grid-template-columns: 1.3fr 0.8fr 1.4fr 0.8fr 0.7fr; gap: 0.45rem; margin: 0.4rem 0 0.2rem; }
 .num { text-align: right; white-space: nowrap; }
 

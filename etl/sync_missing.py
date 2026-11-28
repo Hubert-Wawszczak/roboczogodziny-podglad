@@ -316,6 +316,22 @@ def is_hour_unit(value) -> bool:
     return text in HOUR_UNITS or compact in HOUR_UNITS or "roboczogodz" in compact
 
 
+DASHES = {"-", "–", "—", "−"}
+
+
+def is_dash(value) -> bool:
+    if value is None or isinstance(value, (int, float, bool)):
+        return False
+    text = str(value).strip().replace("\u00a0", "").replace(" ", "")
+    return text in DASHES
+
+
+def hours_with_dash_fallback(hours_raw, unit_raw, qty_raw):
+    if is_dash(hours_raw) and is_hour_unit(unit_raw):
+        return parse_decimal(qty_raw)
+    return parse_decimal(hours_raw)
+
+
 def column_kind(text: str) -> str | None:
     text = " ".join(text.replace(".", " ").split())
     if "cena" in text:
@@ -419,7 +435,11 @@ def rows_from_sheet(rows, package_hint=""):
         if is_total(code):
             continue
         if "hours" in columns:
-            hours = parse_decimal(row_value(row, columns["hours"]))
+            hours = hours_with_dash_fallback(
+                row_value(row, columns["hours"]),
+                row_value(row, columns.get("unit")),
+                row_value(row, columns.get("qty")),
+            )
             if not code and hours is None:
                 continue
         else:
@@ -502,7 +522,7 @@ def pdf_hour_rows(path: Path):
             seen.add(key)
             rows.append((
                 code_text(code)[:160],
-                None if hours.strip() in {"-", "–", "—"} else parse_decimal(hours),
+                hours_with_dash_fallback(hours, _unit, _qty),
                 code_text(forest)[:160],
                 " ".join(address.split())[:160],
                 package,
@@ -518,7 +538,7 @@ def pdf_hour_rows(path: Path):
         seen.add(key)
         rows.append((
             code_text(code)[:160],
-            None if hours.strip() in {"-", "–", "—"} else parse_decimal(hours),
+            hours_with_dash_fallback(hours, _unit, _qty),
             "",
             "",
             package,
@@ -958,6 +978,150 @@ def write_audit(outcomes):
             handle.write(json.dumps(public, ensure_ascii=False) + "\n")
 
 
+def parse_local_directory(directory: Path):
+    hour_rows = []
+    unit_rows = []
+    seen_sheets = set()
+    if not directory.is_dir():
+        return None
+    for path in sorted(directory.iterdir(), key=lambda item: item.name):
+        if not path.is_file():
+            continue
+        suffix = path.suffix.lower()
+        try:
+            if suffix in ARCHIVE_EXT:
+                extract_dir = path.with_suffix("")
+                if not extract_dir.exists():
+                    extract_archives(path, extract_dir)
+                if not extract_dir.exists():
+                    continue
+                parsed, _count = sheets_in_tree(extract_dir, seen_sheets)
+            elif suffix in SHEET_EXT:
+                parsed, _count = sheets_in_file(path, seen_sheets)
+            else:
+                continue
+            for rows, mode in parsed:
+                (hour_rows if mode == "hours" else unit_rows).extend(rows)
+        except Exception:
+            continue
+    return hour_rows or unit_rows
+
+
+def row_identity(item):
+    code = item[0] if len(item) else ""
+    forest = item[2] if len(item) > 2 else ""
+    address = item[3] if len(item) > 3 else ""
+    package = item[4] if len(item) > 4 else ""
+    return (code or "", forest or "", address or "", package or "")
+
+
+def same_hours(left, right) -> bool:
+    if left is None or right is None:
+        return left is right
+    return abs(float(left) - float(right)) <= 0.001
+
+
+def decoded_identity(meta, row):
+    code = meta["codes"][row[1]] if row[1] < len(meta["codes"]) else ""
+    if len(row) < 6:
+        return (code or "", "", "", "")
+    forestries = meta.get("forestries") or [""]
+    addresses = meta.get("addresses") or [""]
+    packages = meta.get("packages") or [""]
+    forest = forestries[row[3]] if row[3] < len(forestries) else ""
+    address = addresses[row[4]] if row[4] < len(addresses) else ""
+    package = packages[row[5]] if row[5] < len(packages) else ""
+    return (code or "", forest or "", address or "", package or "")
+
+
+def _parse_state_file(path_str):
+    path = Path(path_str)
+    payload = json.loads(path.read_text())
+    tender_id = payload.get("tender_id") or ""
+    directory = RAW / tender_id
+    if not directory.is_dir():
+        return path_str, None
+    fresh = parse_local_directory(directory)
+    return path_str, [list(item) for item in fresh] if fresh else []
+
+
+def reparse_local():
+    meta = json.loads((WEB / "snapshot-meta.json").read_text())
+    parts = []
+    for name in meta["parts"]:
+        parts.append(json.loads((WEB / name).read_text()))
+    by_proceeding = defaultdict(list)
+    for part_index, rows in enumerate(parts):
+        for row_index, row in enumerate(rows):
+            by_proceeding[row[0]].append((part_index, row_index, row))
+    changed_rows = 0
+    updated_proceedings = 0
+    skipped = 0
+    missing_raw = 0
+    state_files = sorted(STATE_LOC.glob("*.json"))
+    total = len(state_files)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = {pool.submit(_parse_state_file, str(path)): path for path in state_files}
+        finished = 0
+        for future in as_completed(futures):
+            finished += 1
+            path_str, fresh = future.result()
+            number = finished
+            path = Path(path_str)
+            payload = json.loads(path.read_text())
+            tender_id = payload.get("tender_id") or ""
+            if fresh is None:
+                missing_raw += 1
+                continue
+            old = payload.get("parsed") or []
+            if not fresh or len(fresh) != len(old):
+                skipped += 1
+                print(f"{number}/{total} skip {tender_id[:18]} old={len(old)} new={0 if not fresh else len(fresh)}", flush=True)
+                continue
+            if any(row_identity(left) != row_identity(right) for left, right in zip(old, fresh)):
+                skipped += 1
+                print(f"{number}/{total} unaligned {tender_id[:18]}", flush=True)
+                continue
+            hour_changes = [
+                (index, item[1])
+                for index, (left, item) in enumerate(zip(old, fresh))
+                if not same_hours(left[1], item[1])
+            ]
+            if not hour_changes:
+                if number % 25 == 0:
+                    print(f"{number}/{total} unchanged", flush=True)
+                continue
+            index = payload.get("proceeding_index")
+            current = by_proceeding.get(index) or []
+            if index is None or len(current) != len(fresh):
+                skipped += 1
+                print(f"{number}/{total} snapshot mismatch {tender_id[:18]}", flush=True)
+                continue
+            if any(decoded_identity(meta, row) != row_identity(item) for (_part, _at, row), item in zip(current, fresh)):
+                skipped += 1
+                print(f"{number}/{total} snapshot identity {tender_id[:18]}", flush=True)
+                continue
+            for change_at, hours in hour_changes:
+                part_index, row_index, row = current[change_at]
+                row[2] = hours
+                parts[part_index][row_index] = row
+            payload["parsed"] = [list(item) for item in fresh]
+            path.write_text(json.dumps(payload, ensure_ascii=False))
+            changed_rows += len(hour_changes)
+            updated_proceedings += 1
+            print(f"{number}/{total} changed {len(hour_changes)} {payload.get('organization','')[:40]}", flush=True)
+    if changed_rows:
+        for name, rows in zip(meta["parts"], parts):
+            (WEB / name).write_text(json.dumps(rows, ensure_ascii=False))
+    return {
+        "changed_rows": changed_rows,
+        "updated_proceedings": updated_proceedings,
+        "skipped": skipped,
+        "missing_raw": missing_raw,
+        "state_files": total,
+    }
+
+
 def write_audit_from_state():
     outcomes = []
     for path in sorted(STATE.glob("*.json")):
@@ -972,7 +1136,11 @@ def main():
     parser.add_argument("--max", type=int, default=0)
     parser.add_argument("--merge", action="store_true")
     parser.add_argument("--locations", action="store_true")
+    parser.add_argument("--reparse-local", action="store_true")
     args = parser.parse_args()
+    if args.reparse_local:
+        print("reparsed", reparse_local(), flush=True)
+        return
     STATE.mkdir(parents=True, exist_ok=True)
     meta, has_rows, by_key, by_title = load_catalog()
     before = baseline(meta)

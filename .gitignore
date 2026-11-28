@@ -3,4 +3,5 @@
 /etl/raw/
 /etl/state/
 /etl/state-loc/
+/etl/state-pz/
 /etl/__pycache__/
