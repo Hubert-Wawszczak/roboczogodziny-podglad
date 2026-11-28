@@ -142,6 +142,18 @@ td { color: #e2e8f0; }
 .export:disabled { opacity: 0.4; cursor: default; background: #64748b; color: #e2e8f0; }
 .filters { display: grid; grid-template-columns: 1.3fr 0.8fr 1.4fr 0.8fr 0.7fr; gap: 0.45rem; margin: 0.4rem 0 0.2rem; }
 .num { text-align: right; white-space: nowrap; }
+.guide { max-width: 46rem; }
+.guide h2 { margin: 1.4rem 0 0.4rem; color: #f8fafc; font-size: 1.35rem; }
+.guide a { color: #34d399; }
+.guide code { color: #f8fafc; }
+.guide pre {
+  overflow: auto;
+  padding: 0.85rem 1rem;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+}
+.guide li { margin: 0.25rem 0; color: #cbd5e1; }
 
 @media (max-width: 960px) {
   .sidebar { position: static; width: auto; }

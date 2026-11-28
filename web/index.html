@@ -25,10 +25,41 @@
       <button type="button" class="tab active" data-tab="overview">Przegląd</button>
       <button type="button" class="tab" data-tab="charts">Wykresy</button>
       <button type="button" class="tab" data-tab="table">Tabela</button>
+      <button type="button" class="tab" data-tab="claude">Claude</button>
     </nav>
     <section id="overview" class="panel"></section>
     <section id="charts" class="panel" hidden></section>
     <section id="table" class="panel" hidden></section>
+    <section id="claude" class="panel guide" hidden>
+      <p class="kicker">MCP</p>
+      <h1>Podłączenie do Claude</h1>
+      <p class="lede">Serwer nazywa się roboczogodziny. Czyta ten sam zrzut i odpowiada Claude przez standardowe wejście i wyjście. Nie otwiera portu. Pusta godzina zostaje pusta.</p>
+      <p>Repozytorium: <a href="https://github.com/Hubert-Wawszczak/roboczogodziny-podglad">Hubert-Wawszczak/roboczogodziny-podglad</a>. W jego katalogu:</p>
+      <pre><code>python3 -m pip install -r mcp/requirements.txt</code></pre>
+      <p>Potrzebny jest Python 3.10 albo nowszy oraz pakiet <code>mcp</code> w wersji 2.</p>
+      <h2>Claude Code</h2>
+      <p>Plik <code>.mcp.json</code> w katalogu głównym wskazuje <code>mcp/server.py</code>. Po otwarciu projektu Claude Code pyta, czy włączyć serwer. Potem w czacie są narzędzia <code>info</code>, <code>szukaj</code>, <code>wiersze</code> i <code>suma</code>.</p>
+      <p>Poza tym katalogiem:</p>
+      <pre><code>claude mcp add roboczogodziny -- python3 /PELNA/SCIEZKA/mcp/server.py</code></pre>
+      <h2>Claude Desktop</h2>
+      <p>Dopisz serwer do <code>claude_desktop_config.json</code>, a potem całkowicie zamknij Claude Desktop i otwórz go ponownie.</p>
+      <ul>
+        <li>macOS: <code>~/Library/Application Support/Claude/claude_desktop_config.json</code></li>
+        <li>Windows: <code>%APPDATA%\Claude\claude_desktop_config.json</code></li>
+        <li>Linux: <code>~/.config/Claude/claude_desktop_config.json</code></li>
+      </ul>
+      <pre><code>{
+  "mcpServers": {
+    "roboczogodziny": {
+      "command": "python3",
+      "args": ["/PELNA/SCIEZKA/mcp/server.py"]
+    }
+  }
+}</code></pre>
+      <p>Jeśli w pliku są już inne serwery, dołóż tylko blok <code>roboczogodziny</code> wewnątrz <code>mcpServers</code>. <code>python3</code> musi być tym interpreterem, w którym zainstalowano pakiet <code>mcp</code>.</p>
+      <h2>Sprawdzenie</h2>
+      <p>W Claude zapytaj: „wywołaj info, a potem szukaj dla Bircza”. <code>info</code> podaje stempel zrzutu i liczby. <code>szukaj</code> zwraca postępowania z sumą godzin.</p>
+    </section>
   </main>
   <script src="app.js"></script>
 </body>
