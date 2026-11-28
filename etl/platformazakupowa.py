@@ -1,7 +1,10 @@
-"""Pull ongoing Platforma Zakupowa proceedings for the forestry phrase.
+"""Pull Platforma Zakupowa proceedings for the forestry phrase.
 
-Search pages stay on platformazakupowa.pl. Attachment files land in etl/raw/pz,
-and the parsed rows stay in etl/state-pz until --merge appends them to the snapshot.
+Ongoing hits come from the public search. Finished ones come from the Ofertowa
+list that the same site links as zakończone, limited to Platforma Zakupowa and
+titles that contain the phrase. Attachment files land in etl/raw/pz, and the
+parsed rows stay in etl/state-pz until --merge appends them to the snapshot.
+
 """
 
 from __future__ import annotations
@@ -11,12 +14,14 @@ import json
 import re
 import urllib.parse
 import urllib.request
+from datetime import date, timedelta
 from http.cookiejar import CookieJar
 from pathlib import Path
 
 from etl.sync_missing import (
     RAW,
     WEB,
+    fold_header,
     fold_key,
     parse_local_directory,
     write_state,
@@ -25,7 +30,9 @@ from etl.sync_missing import (
 ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT / "etl" / "state-pz"
 SEARCH = "https://platformazakupowa.pl/all"
+FINISHED = "https://api.platformaofertowa.pl/tenders/search/best-match"
 PHRASE = "gospodarki leśnej"
+PHRASE_FOLDED = "gospodarki lesnej"
 USER_AGENT = "roboczogodziny-etl"
 CANDIDATE_EXT = {".xlsx", ".xls", ".xlsm", ".ods", ".csv", ".docx", ".doc", ".pdf", ".zip", ".7z", ".rar"}
 
@@ -52,6 +59,100 @@ def fetch(url: str, dest: Path | None = None) -> bytes | None:
 def plain(fragment: str) -> str:
     text = re.sub(r"<[^>]+>", " ", fragment)
     return " ".join(html.unescape(text).split())
+
+
+def post_json(url: str, body: dict) -> dict:
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode(),
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "Origin": "https://platformaofertowa.pl",
+        },
+    )
+    with OPENER.open(request, timeout=180) as response:
+        return json.loads(response.read())
+
+
+def title_matches(title: str) -> bool:
+    return PHRASE_FOLDED in fold_header(title)
+
+
+def external_id(tender: dict) -> str:
+    extra = tender.get("sourceExtraData") or {}
+    external = extra.get("externalId")
+    if external:
+        return str(external)
+    for address in [tender.get("websiteUrl") or "", *(tender.get("originUrls") or [])]:
+        match = re.search(r"/transakcja/(\d+)", address)
+        if match:
+            return match.group(1)
+    return ""
+
+
+def deadline_window(start: date, end: date) -> dict:
+    return {
+        "provider": "pz",
+        "submitting_offers_deadline_from": f"{start.isoformat()}T00:00:00+01:00",
+        "submitting_offers_deadline_to": f"{end.isoformat()}T23:59:59+01:00",
+    }
+
+
+def search_window(start: date, end: date, seen: set[str]) -> list[str]:
+    probe = post_json(FINISHED, {
+        "query": PHRASE,
+        "limit": 1,
+        "offset": 0,
+        "active_status": 0,
+        "sort_by": "submitting_offers_deadline_desc",
+        "search_config": {"reranking_limit": 0},
+        "filters": deadline_window(start, end),
+    })
+    total = (probe.get("pagination") or {}).get("total_count") or 0
+    if total >= 5000 and (end - start).days > 31:
+        mid = start + timedelta(days=(end - start).days // 2)
+        return search_window(start, mid, seen) + search_window(mid + timedelta(days=1), end, seen)
+    found = []
+    offset = 0
+    limit = 50
+    while offset < total:
+        payload = probe if offset == 0 and (probe.get("tenders") or []) and limit == 1 else None
+        if payload is None or offset > 0:
+            payload = post_json(FINISHED, {
+                "query": PHRASE,
+                "limit": limit,
+                "offset": offset,
+                "active_status": 0,
+                "sort_by": "submitting_offers_deadline_desc",
+                "search_config": {"reranking_limit": 0},
+                "filters": deadline_window(start, end),
+            })
+        for tender in payload.get("tenders") or []:
+            if not title_matches(tender.get("title") or ""):
+                continue
+            identifier = external_id(tender)
+            if not identifier or identifier in seen:
+                continue
+            seen.add(identifier)
+            found.append(identifier)
+        offset += limit
+        if not (payload.get("pagination") or {}).get("has_more"):
+            break
+    return found
+
+
+def search_finished_ids() -> list[str]:
+    found = []
+    seen = set()
+    for year in range(2026, 2015, -1):
+        year_hits = search_window(date(year, 1, 1), date(year, 12, 31), seen)
+        found.extend(year_hits)
+        print(f"finished {year} phrase {len(year_hits)}", flush=True)
+        if not year_hits and year <= 2020:
+            break
+    return found
 
 
 def search_ids() -> list[str]:
@@ -157,10 +258,30 @@ def remember(info: dict, parsed: list) -> dict:
     return outcome
 
 
+def catalogued_titles() -> dict[str, int]:
+    meta = json.loads((WEB / "snapshot-meta.json").read_text())
+    present = set()
+    for name in meta["parts"]:
+        for row in json.loads((WEB / name).read_text()):
+            present.add(row[0])
+    titles = {}
+    for index, item in enumerate(meta["proceedings"]):
+        if index in present:
+            titles.setdefault(fold_header(item[2]), index)
+    return titles
+
+
 def collect() -> list[dict]:
     STATE.mkdir(parents=True, exist_ok=True)
+    known = catalogued_titles()
     outcomes = []
-    identifiers = search_ids()
+    identifiers = []
+    seen = set()
+    for identifier in search_ids() + search_finished_ids():
+        if identifier in seen:
+            continue
+        seen.add(identifier)
+        identifiers.append(identifier)
     print("found", len(identifiers), flush=True)
     for number, tender_id in enumerate(identifiers, start=1):
         state_path = STATE / f"{tender_id}.json"
@@ -169,6 +290,16 @@ def collect() -> list[dict]:
             print(f"{number}/{len(identifiers)} cached {tender_id}", flush=True)
             continue
         info = proceeding_page(tender_id)
+        title_key = fold_header(info["title"])
+        if title_key in known:
+            outcome = remember(info, [])
+            outcome["reason"] = "already_catalogued"
+            outcome["rows"] = 0
+            outcome["proceeding_index"] = known[title_key]
+            write_state(state_path, outcome, [])
+            outcomes.append(outcome)
+            print(f"{number}/{len(identifiers)} already catalogued {info['organization'][:40]}", flush=True)
+            continue
         download_proceeding(info)
         parsed = parse_local_directory(RAW / "pz" / tender_id) or []
         outcome = remember(info, parsed)
@@ -204,8 +335,10 @@ def merge_snapshot() -> dict:
         for row in json.loads((WEB / name).read_text()):
             present.add(row[0])
     by_key = {}
+    by_title = {}
     for index, item in enumerate(meta["proceedings"]):
         by_key.setdefault(catalog_key(item[0], item[2]), index)
+        by_title.setdefault(fold_header(item[2]), index)
     codes = index_lookup(meta["codes"])
     forestries = meta.setdefault("forestries", [""])
     addresses = meta.setdefault("addresses", [""])
@@ -219,9 +352,12 @@ def merge_snapshot() -> dict:
     for path in sorted(STATE.glob("*.json")):
         payload = json.loads(path.read_text())
         key = catalog_key(payload.get("organization"), payload.get("title"))
+        title_key = fold_header(payload.get("title"))
         index = payload.get("proceeding_index")
         if index is None:
             index = by_key.get(key)
+        if index is None:
+            index = by_title.get(title_key)
         if index is not None and index in present:
             skipped += 1
             continue
@@ -238,6 +374,7 @@ def merge_snapshot() -> dict:
             ])
             index = len(meta["proceedings"]) - 1
             by_key[key] = index
+            by_title.setdefault(title_key, index)
             added_proceedings += 1
         payload["proceeding_index"] = index
         path.write_text(json.dumps(payload, ensure_ascii=False))
