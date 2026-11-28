@@ -16,6 +16,9 @@ const state = {
   tab: "overview",
   page: 0,
   summaryPage: 0,
+  packagePage: 0,
+  sortKey: "",
+  sortDir: 1,
 };
 
 const statusNode = document.querySelector("#status");
@@ -36,6 +39,7 @@ for (const id of ["date-from", "date-to"]) {
   document.querySelector("#" + id).addEventListener("change", () => {
     state.page = 0;
     state.summaryPage = 0;
+    state.packagePage = 0;
     render();
   });
 }
@@ -193,6 +197,7 @@ function renderTable() {
     input.addEventListener("input", () => {
       state.page = 0;
       state.summaryPage = 0;
+      state.packagePage = 0;
       renderTable();
     });
     search.append(input);
@@ -240,10 +245,11 @@ function renderTable() {
     return;
   }
   results.append(filterRow(filters));
-  const pages = Math.max(1, Math.ceil(narrowed.length / PAGE));
+  const ordered = sortRows(narrowed);
+  const pages = Math.max(1, Math.ceil(ordered.length / PAGE));
   state.page = Math.min(state.page, pages - 1);
-  const slice = narrowed.slice(state.page * PAGE, state.page * PAGE + PAGE);
-  results.append(dataTable(slice), pager(state.page, pages, narrowed.length, (next) => {
+  const slice = ordered.slice(state.page * PAGE, state.page * PAGE + PAGE);
+  results.append(dataTable(slice), pager(state.page, pages, ordered.length, (next) => {
     state.page = next;
     renderTable();
   }));
@@ -252,8 +258,17 @@ function renderTable() {
   const summaryPages = Math.max(1, Math.ceil(summary.length / PAGE));
   state.summaryPage = Math.min(state.summaryPage, summaryPages - 1);
   const summarySlice = summary.slice(state.summaryPage * PAGE, state.summaryPage * PAGE + PAGE);
-    results.append(summaryTable(summarySlice), pager(state.summaryPage, summaryPages, summary.length, (next) => {
+  results.append(summaryTable(summarySlice), pager(state.summaryPage, summaryPages, summary.length, (next) => {
     state.summaryPage = next;
+    renderTable();
+  }));
+  results.append(el("h2", "section-title", "Pakiety"));
+  const packages = groupPackages(narrowed);
+  const packagePages = Math.max(1, Math.ceil(packages.length / PAGE));
+  state.packagePage = Math.min(state.packagePage, packagePages - 1);
+  const packageSlice = packages.slice(state.packagePage * PAGE, state.packagePage * PAGE + PAGE);
+  results.append(packageTable(packageSlice), pager(state.packagePage, packagePages, packages.length, (next) => {
+    state.packagePage = next;
     renderTable();
   }));
   restore();
@@ -285,7 +300,7 @@ function matchingRows(needle) {
     const item = proceedings[index];
     shown.push({
       org: item[0], city: item[1], title: item[2], pub: item[4] || "", offer: item[5] || "",
-      code: "", hours: null, year: item[3],
+      code: "", hours: null, year: item[3], forest: "", address: "", package: "",
     });
   }
   return shown;
@@ -296,7 +311,33 @@ function viewRow(row) {
   return {
     org: item[0], city: item[1], title: item[2], pub: item[4] || "", offer: item[5] || "",
     code: state.data.codes[row[1]] || "", hours: row[2], year: item[3],
+    forest: labelOf("forestries", row[3]),
+    address: labelOf("addresses", row[4]),
+    package: labelOf("packages", row[5]),
   };
+}
+
+function labelOf(name, index) {
+  if (index == null || index < 0) return "";
+  const list = state.data[name] || [];
+  return list[index] || "";
+}
+
+function sortRows(rows) {
+  if (!state.sortKey) return rows;
+  const key = state.sortKey;
+  const dir = state.sortDir;
+  return [...rows].sort((a, b) => dir * (a[key] || "").localeCompare(b[key] || "", "pl"));
+}
+
+function toggleSort(key) {
+  if (state.sortKey === key) state.sortDir = -state.sortDir;
+  else {
+    state.sortKey = key;
+    state.sortDir = 1;
+  }
+  state.page = 0;
+  renderTable();
 }
 
 function matchesFilters(row, filters) {
@@ -326,6 +367,7 @@ function filterRow(values) {
     input.addEventListener("input", () => {
       state.page = 0;
       state.summaryPage = 0;
+      state.packagePage = 0;
       renderTable();
     });
     field.append(input);
@@ -334,11 +376,27 @@ function filterRow(values) {
   return wrap;
 }
 
+function sortHeader(name, key) {
+    const th = document.createElement("th");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "sort";
+    const mark = state.sortKey === key ? (state.sortDir > 0 ? " ↑" : " ↓") : "";
+    button.textContent = name + mark;
+    button.addEventListener("click", () => toggleSort(key));
+    th.append(button);
+    return th;
+}
+
 function dataTable(rows) {
   const wrap = el("div", "table-wrap glass");
   const table = document.createElement("table");
   const head = document.createElement("tr");
-  for (const name of ["Zamawiający", "Miejscowość", "Postępowanie", "Data publikacji", "Termin ofert", "Kod czynności", "Roboczogodziny", "Rok"]) {
+  for (const name of ["Zamawiający", "Miejscowość", "Postępowanie", "Data publikacji", "Termin ofert", "Kod czynności"]) {
+    head.append(el("th", null, name));
+  }
+  head.append(sortHeader("Leśnictwo", "forest"), sortHeader("Adres leśny", "address"), el("th", null, "Pakiet"));
+  for (const name of ["Roboczogodziny", "Rok"]) {
     head.append(el("th", null, name));
   }
   const thead = document.createElement("thead");
@@ -348,7 +406,8 @@ function dataTable(rows) {
     const line = document.createElement("tr");
     line.append(
       cell(row.org), cell(row.city), cell(row.title), cell(formatDate(row.pub)), cell(formatDate(row.offer)),
-      cell(row.code), cell(row.hours == null ? "" : pl(row.hours, 2), "num"), cell(row.year == null ? "" : String(row.year), "num"),
+      cell(row.code), cell(row.forest), cell(row.address), cell(row.package),
+      cell(row.hours == null ? "" : pl(row.hours, 2), "num"), cell(row.year == null ? "" : String(row.year), "num"),
     );
     body.append(line);
   }
@@ -375,6 +434,39 @@ function summaryTable(rows) {
   table.append(thead, body);
   wrap.append(table);
   return wrap;
+}
+
+function packageTable(rows) {
+  const wrap = el("div", "table-wrap glass");
+  const table = document.createElement("table");
+  const head = document.createElement("tr");
+  for (const name of ["Zamawiający", "Postępowanie", "Pakiet", "Suma roboczogodzin", "Liczba wierszy"]) {
+    head.append(el("th", null, name));
+  }
+  const thead = document.createElement("thead");
+  thead.append(head);
+  const body = document.createElement("tbody");
+  for (const row of rows) {
+    const line = document.createElement("tr");
+    line.append(cell(row.org), cell(row.title), cell(row.package), cell(pl(row.hours, 2), "num"), cell(pl(row.count, 0), "num"));
+    body.append(line);
+  }
+  table.append(thead, body);
+  wrap.append(table);
+  return wrap;
+}
+
+function groupPackages(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const packageName = row.package || "brak pakietu";
+    const key = row.org + "\0" + row.title + "\0" + packageName;
+    const current = groups.get(key) || { org: row.org, title: row.title, package: packageName, hours: 0, count: 0 };
+    current.hours += row.hours || 0;
+    current.count += 1;
+    groups.set(key, current);
+  }
+  return [...groups.values()].sort((a, b) => a.org.localeCompare(b.org, "pl") || a.package.localeCompare(b.package, "pl"));
 }
 
 function groupSummary(rows) {

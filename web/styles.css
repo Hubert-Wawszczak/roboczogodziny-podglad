@@ -110,6 +110,14 @@ h1 { margin: 0 0 0.4rem; color: #f8fafc; font-size: 3rem; letter-spacing: -0.04e
 table { width: 100%; border-collapse: collapse; min-width: 920px; }
 th, td { padding: 0.55rem 0.7rem; text-align: left; vertical-align: top; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
 th { color: #94a3b8; font-weight: 600; font-size: 0.82rem; }
+th button.sort {
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
 td { color: #e2e8f0; }
 .pager { display: flex; gap: 0.6rem; align-items: center; margin-top: 0.7rem; }
 .pager button {

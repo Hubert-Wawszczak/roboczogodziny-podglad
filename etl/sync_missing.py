@@ -29,6 +29,8 @@ RAW = ROOT / "etl" / "raw"
 STATE = ROOT / "etl" / "state"
 AUDIT = ROOT / "etl" / "audit.jsonl"
 BASE = ROOT / "etl" / "base.json"
+STATE_LOC = ROOT / "etl" / "state-loc"
+ACTIVE_STATE = STATE
 SEARCH = "https://ezamowienia.gov.pl/mp-readmodels/api/Search/SearchTenders"
 DOCS = "https://ezamowienia.gov.pl/mp-readmodels/api/Search/GetTenderDocuments"
 DOWNLOAD = "https://ezamowienia.gov.pl/mp-readmodels/api/Tender/DownloadDocument"
@@ -166,6 +168,37 @@ def load_catalog():
     return meta, has_rows, by_key, by_title
 
 
+def catalog_index(tender, proceedings, by_key, by_title):
+    org = fold_key(tender.get("organizationName"))
+    title = fold_key(tender.get("title"))
+    date = (tender.get("initiationDate") or "")[:10]
+    city = fold_key(tender.get("organizationCity"))
+
+    def choose(indexes):
+        if not indexes:
+            return None
+        city_hits = [index for index in indexes if fold_key(proceedings[index][1]) == city]
+        return city_hits[0] if city_hits else indexes[0]
+
+    found = choose(by_key.get((org, title, date), []))
+    if found is not None:
+        return found
+    return choose(by_title.get((org, title), []))
+
+
+def all_tenders(meta, by_key, by_title):
+    chosen = []
+    seen = set()
+    for tender in search_tenders():
+        index = catalog_index(tender, meta["proceedings"], by_key, by_title)
+        if index in seen and index is not None:
+            continue
+        if index is not None:
+            seen.add(index)
+        chosen.append((tender, index))
+    return chosen
+
+
 def find_index(tender, proceedings, has_rows, by_key, by_title):
     org = fold_key(tender.get("organizationName"))
     title = fold_key(tender.get("title"))
@@ -296,6 +329,12 @@ def column_kind(text: str) -> str | None:
         return "unit"
     if "ilosc" in words or text.startswith("rozmiar"):
         return "qty"
+    if "lesnictw" in text:
+        return "forest"
+    if "wykonawc" not in text and (text == "adres" or text.endswith(" adres") or "adres les" in text):
+        return "address"
+    if text in {"pakiet", "nr pakietu"} or words <= {"pakiet", "nr"}:
+        return "package"
     if "rodzaj prac" in text or text.startswith("czynnosc") or "opis prac" in text:
         return "desc"
     return None
@@ -333,13 +372,44 @@ def row_value(row, index):
     return row[index]
 
 
-def rows_from_sheet(rows):
+def clean_package(value) -> str:
+    text = code_text(value)
+    folded = fold_header(text)
+    if not folded.startswith("pakiet"):
+        return text[:80]
+    rest = text.split(":", 1)[1].strip() if ":" in text else ""
+    if not rest:
+        parts = text.split(None, 1)
+        rest = parts[1].strip() if len(parts) > 1 else ""
+    return (rest or text)[:80]
+
+
+def banner_package(rows, header_index) -> str:
+    for row in rows[:header_index]:
+        for value in row:
+            folded = fold_header(value)
+            if folded.startswith("pakiet"):
+                return clean_package(value)
+    return ""
+
+
+def package_from_name(name: str) -> str:
+    folded = fold_header(name).replace("_", " ")
+    match = re.search(r"pakiet(?:\s+nr)?\s+([0-9]+(?:\s*/\s*[0-9a-z]+)*)", folded)
+    if match:
+        return match.group(1).replace(" ", "")
+    match = re.search(r"pakiet\s*:?\s*([0-9]+(?:/[0-9a-z]+)*)", folded)
+    return match.group(1) if match else ""
+
+
+def rows_from_sheet(rows, package_hint=""):
     header_index, columns = locate_columns(rows)
     if header_index is None:
         return None
     parsed = []
     code_at = columns.get("code")
     desc_at = columns.get("desc")
+    fallback_package = banner_package(rows, header_index) or package_from_name(package_hint)
     for row in rows[header_index + 1:]:
         if not row or not any(item not in (None, "") for item in row):
             continue
@@ -358,9 +428,14 @@ def rows_from_sheet(rows):
             hours = parse_decimal(row_value(row, columns.get("qty")))
             if hours is None:
                 continue
+        forest = code_text(row_value(row, columns.get("forest")))
+        address = code_text(row_value(row, columns.get("address")))
+        package = clean_package(row_value(row, columns.get("package"))) or fallback_package
+        if fold_header(forest).startswith("lesnictw") or fold_header(address) in {"adres", "adres lesny"}:
+            continue
         if len(code) > 160:
             code = code[:160]
-        parsed.append((code, hours))
+        parsed.append((code[:160], hours, forest[:160], address[:160], package))
     if not parsed:
         return None
     return parsed, "hours" if "hours" in columns else "unit"
@@ -391,24 +466,63 @@ def pdf_hour_rows(path: Path):
     if completed.returncode != 0:
         return None
     text = completed.stdout.decode("utf-8", errors="replace")
-    head = fold_header("\n".join(text.splitlines()[:60]))
+    head = fold_header("\n".join(text.splitlines()[:80]))
     if "roboczo" not in head or "godzin" not in head:
         return None
+    package = ""
+    for line in text.splitlines()[:40]:
+        if fold_header(line).startswith("pakiet"):
+            package = clean_package(line.strip())
+            break
+    package = package or package_from_name(path.name)
     pattern = re.compile(
-        r"\b(HA|H|M3P|M3|TSZT|SZT|KMTR|HM|AR|KG|GODZ|RBG|RBH)\s+"
+        r"([A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż][\wĄĆĘŁŃÓŚŹŻąćęłńóśźż-]{1,})\s+"
+        r"(\d{2}-\d{2}-\d-\d{2,3}-\d+\s*-[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż]\s*-\d{2})"
+        r".*?\b(HA|H|M3P|M3|TSZT|SZT|KMTR|HM|AR|KG|GODZ|RBG|RBH)\s+"
         r"([\d][\d\s.,]*|-)\s+([\d][\d\s.,]*|-)\s+(\d+)\s+(\S+)\s*$",
         re.IGNORECASE,
     )
     rows = []
+    seen = set()
+    plain = re.compile(
+        r"\b(HA|H|M3P|M3|TSZT|SZT|KMTR|HM|AR|KG|GODZ|RBG|RBH)\s+"
+        r"([\d][\d\s.,]*|-)\s+([\d][\d\s.,]*|-)\s+(\d+)\s+(\S+)\s*$",
+        re.IGNORECASE,
+    )
     for line in text.splitlines():
-        match = pattern.search(line.strip())
+        compact = " ".join(line.split())
+        match = pattern.search(compact)
+        if match:
+            forest, address, _unit, _qty, hours, _pos, code = match.groups()
+            if fold_header(forest) in {"dzial", "grupa", "lesnictwo"}:
+                continue
+            key = (code, hours, address)
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append((
+                code_text(code)[:160],
+                None if hours.strip() in {"-", "–", "—"} else parse_decimal(hours),
+                code_text(forest)[:160],
+                " ".join(address.split())[:160],
+                package,
+            ))
+            continue
+        match = plain.search(compact)
         if not match:
             continue
-        hours = match.group(3).strip()
-        code = code_text(match.group(5))
-        if not code:
+        _unit, _qty, hours, _pos, code = match.groups()
+        key = (code, hours, "")
+        if key in seen:
             continue
-        rows.append((code, None if hours in {"-", "–", "—"} else parse_decimal(hours)))
+        seen.add(key)
+        rows.append((
+            code_text(code)[:160],
+            None if hours.strip() in {"-", "–", "—"} else parse_decimal(hours),
+            "",
+            "",
+            package,
+        ))
     return rows or None
 
 
@@ -544,7 +658,7 @@ def sheets_in_file(path: Path, seen_sheets):
     found = []
     try:
         for name, sheet in read_workbook(readable_workbook(path)):
-            parsed = rows_from_sheet(sheet)
+            parsed = rows_from_sheet(sheet, path.name)
             if parsed:
                 rows, mode = parsed
                 found.append((name, remember(rows, seen_sheets), mode))
@@ -595,7 +709,7 @@ def process_tender(tender, proceeding_index: int | None) -> dict:
         "reason": None,
         "files": 0,
     }
-    state_path = STATE / f"{re.sub(r'[^A-Za-z0-9._-]+', '_', tender_id)}.json"
+    state_path = ACTIVE_STATE / f"{re.sub(r'[^A-Za-z0-9._-]+', '_', tender_id)}.json"
     if state_path.exists():
         return json.loads(state_path.read_text())
     if proceeding_index is None:
@@ -657,6 +771,7 @@ def process_tender(tender, proceeding_index: int | None) -> dict:
         except Exception:
             saw_archive_error = True
     collected = hour_rows or unit_rows
+    outcome["located"] = any(len(item) >= 4 and (item[2] or item[3]) for item in collected)
     if collected and proceeding_index is not None:
         outcome["rows"] = len(collected)
         outcome["reason"] = None
@@ -754,6 +869,87 @@ def merge(meta):
     return len(parsed_rows), new_parts
 
 
+def dictionary(values):
+    lookup = {"": 0}
+    items = [""]
+    for value in values:
+        text = value or ""
+        if text not in lookup:
+            lookup[text] = len(items)
+            items.append(text)
+    return items, lookup
+
+
+def merge_locations(meta):
+    old_rows = []
+    old_hours = {}
+    for name in list(meta["parts"]):
+        for row in json.loads((WEB / name).read_text()):
+            old_rows.append(row)
+            old_hours[row[0]] = old_hours.get(row[0], 0.0) + (row[2] or 0)
+    located = {}
+    for path in sorted(STATE_LOC.glob("*.json")):
+        payload = json.loads(path.read_text())
+        if not payload.get("located"):
+            continue
+        index = payload.get("proceeding_index")
+        parsed = payload.get("parsed") or []
+        if index is None or not parsed:
+            continue
+        current = located.get(index)
+        if current is None or len(parsed) > len(current):
+            located[index] = parsed
+    kept = [row for row in old_rows if row[0] not in located]
+    code_index = {code: index for index, code in enumerate(meta["codes"])}
+    forestries, forest_index = dictionary(item[2] for rows in located.values() for item in rows)
+    addresses, address_index = dictionary(item[3] for rows in located.values() for item in rows)
+    packages, package_index = dictionary(item[4] for rows in located.values() for item in rows)
+    added = []
+    for index, parsed in sorted(located.items()):
+        for item in parsed:
+            code = item[0] or ""
+            if code not in code_index:
+                code_index[code] = len(meta["codes"])
+                meta["codes"].append(code)
+            added.append([
+                index,
+                code_index[code],
+                item[1],
+                forest_index.get(item[2] or "", 0),
+                address_index.get(item[3] or "", 0),
+                package_index.get(item[4] or "", 0),
+            ])
+    combined = kept + added
+    kept_hours = {}
+    for row in kept:
+        kept_hours[row[0]] = kept_hours.get(row[0], 0.0) + (row[2] or 0)
+    drifted = [
+        index for index, hours in old_hours.items()
+        if index not in located and abs(kept_hours.get(index, 0.0) - hours) > 0.01
+    ]
+    if drifted:
+        raise SystemExit(f"hour sum changed for {len(drifted)} untouched proceedings")
+    names = []
+    for offset in range(0, len(combined), 20000):
+        name = f"snapshot-rows-{len(names):02d}.json"
+        (WEB / name).write_text(json.dumps(combined[offset:offset + 20000], ensure_ascii=False))
+        names.append(name)
+    for path in WEB.glob("snapshot-rows-*.json"):
+        if path.name not in names:
+            path.unlink()
+    meta["parts"] = names
+    meta["forestries"] = forestries
+    meta["addresses"] = addresses
+    meta["packages"] = packages
+    (WEB / "snapshot-meta.json").write_text(json.dumps(meta, ensure_ascii=False))
+    return {
+        "replaced": len(located),
+        "added_rows": len(added),
+        "kept_rows": len(kept),
+        "parts": names,
+    }
+
+
 def write_audit(outcomes):
     AUDIT.parent.mkdir(parents=True, exist_ok=True)
     with AUDIT.open("w") as handle:
@@ -771,15 +967,22 @@ def write_audit_from_state():
 
 
 def main():
+    global ACTIVE_STATE
     parser = argparse.ArgumentParser()
     parser.add_argument("--max", type=int, default=0)
     parser.add_argument("--merge", action="store_true")
+    parser.add_argument("--locations", action="store_true")
     args = parser.parse_args()
     STATE.mkdir(parents=True, exist_ok=True)
     meta, has_rows, by_key, by_title = load_catalog()
     before = baseline(meta)
     print("baseline", before, flush=True)
-    gap = missing_tenders(meta, has_rows, by_key, by_title)
+    if args.locations:
+        ACTIVE_STATE = STATE_LOC
+        STATE_LOC.mkdir(parents=True, exist_ok=True)
+        gap = all_tenders(meta, by_key, by_title)
+    else:
+        gap = missing_tenders(meta, has_rows, by_key, by_title)
     print("gap", len(gap), flush=True)
     if args.max:
         gap = gap[:args.max]
@@ -787,7 +990,17 @@ def main():
     for number, (tender, index) in enumerate(gap, start=1):
         outcome = process_tender(tender, index)
         outcomes.append(outcome)
-        print(f"{number}/{len(gap)} rows={outcome['rows']} reason={outcome['reason']} {outcome['organization'][:40]}", flush=True)
+        print(
+            f"{number}/{len(gap)} rows={outcome['rows']} located={outcome.get('located')} "
+            f"reason={outcome['reason']} {outcome['organization'][:40]}",
+            flush=True,
+        )
+    if args.locations:
+        located = sum(1 for item in outcomes if item.get("located"))
+        print("visited", len(outcomes), "located", located, flush=True)
+        if args.merge and args.max == 0:
+            print("merged", merge_locations(meta), flush=True)
+        return
     outcomes = write_audit_from_state()
     done = [item for item in outcomes if item.get("rows") or item.get("reason")]
     print("audited", len(done), "with_rows", sum(1 for item in outcomes if item["rows"]), flush=True)
