@@ -1,6 +1,28 @@
 # Podłączenie serwera do Claude
 
-Serwer nazywa się `roboczogodziny`. Czyta zrzut z katalogu `web/data` i rozmawia ze Claude przez standardowe wejście i wyjście. Nie otwiera portu.
+Serwer nazywa się `roboczogodziny`. Czyta zrzut z katalogu `web/data`. Pusta godzina zostaje pusta.
+
+## Adres HTTP
+
+Hostowane API MCP jest na stronie, ścieżka `/api/mcp`. Na żywej stronie:
+
+```json
+{
+  "mcpServers": {
+    "roboczogodziny": {
+      "url": "https://roboczogodziny.apps.grok.bot/api/mcp"
+    }
+  }
+}
+```
+
+`GET` zwraca nazwę i listę narzędzi. `POST` przyjmuje JSON-RPC: `initialize`, `tools/list`, `tools/call`. Narzędzia to `info`, `szukaj` i `suma`. Lokalnie ten sam adres stawia `node web/serve.mjs` na `http://127.0.0.1:8766/api/mcp`.
+
+Katalog do API powstaje poleceniem `python3 mcp/build_index.py` i ląduje w `web/data/api-index.json`.
+
+## Proces lokalny
+
+Lokalny proces rozmawia przez standardowe wejście i wyjście i dodatkowo ma narzędzie `wiersze`. Nie otwiera portu.
 
 Najpierw, w katalogu repozytorium:
 
