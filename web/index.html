@@ -33,9 +33,12 @@
     <section id="claude" class="panel guide" hidden>
       <p class="kicker">MCP</p>
       <h1>Podłączenie do Claude</h1>
-      <p class="lede">Serwer nazywa się roboczogodziny. Czyta ten sam zrzut. Pusta godzina zostaje pusta. Hostowane API MCP jest pod adresem <code>/api/mcp</code> na tej stronie.</p>
-      <h2>Claude przez adres</h2>
-      <p>W <code>claude_desktop_config.json</code> dopisz adres, a potem całkowicie zamknij Claude Desktop i otwórz go ponownie. Na żywej stronie to:</p>
+      <p class="lede">Konektor MCP nazywa się roboczogodziny. Czyta ten sam zrzut. Pusta godzina zostaje pusta. Nie wymaga logowania.</p>
+      <h2>Konektor</h2>
+      <p>W Claude: Dostosuj, Konektory, Dodaj konektor niestandardowy. Nazwa <code>roboczogodziny</code>. Adres:</p>
+      <pre><code>https://roboczogodziny.apps.grok.bot/api/mcp</code></pre>
+      <p>Uwierzytelnianie: bez logowania. Narzędzia to <code>info</code>, <code>szukaj</code> i <code>suma</code>. Pojedyncze wiersze adresów leśnych zostają w lokalnym serwerze.</p>
+      <p>W Cursorze ten sam adres wpisuje się w konfiguracji MCP:</p>
       <pre><code>{
   "mcpServers": {
     "roboczogodziny": {
@@ -43,7 +46,8 @@
     }
   }
 }</code></pre>
-      <p>Narzędzia tego API to <code>info</code>, <code>szukaj</code> i <code>suma</code>. Pojedyncze wiersze adresów leśnych zostają w lokalnym serwerze, bo jest ich zbyt dużo na jedno wywołanie.</p>
+      <p>W Claude Code:</p>
+      <pre><code>claude mcp add --transport http roboczogodziny https://roboczogodziny.apps.grok.bot/api/mcp</code></pre>
       <h2>Lokalny proces</h2>
       <p>Repozytorium: <a href="https://github.com/Hubert-Wawszczak/roboczogodziny-podglad">Hubert-Wawszczak/roboczogodziny-podglad</a>. W jego katalogu:</p>
       <pre><code>python3 -m pip install -r mcp/requirements.txt</code></pre>

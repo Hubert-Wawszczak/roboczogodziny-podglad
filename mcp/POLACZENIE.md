@@ -2,21 +2,21 @@
 
 Serwer nazywa się `roboczogodziny`. Czyta zrzut z katalogu `web/data`. Pusta godzina zostaje pusta.
 
-## Adres HTTP
+## Konektor HTTP
 
-Hostowane API MCP jest na stronie, ścieżka `/api/mcp`. Na żywej stronie:
+Adres konektora na żywej stronie:
 
-```json
-{
-  "mcpServers": {
-    "roboczogodziny": {
-      "url": "https://roboczogodziny.apps.grok.bot/api/mcp"
-    }
-  }
-}
+```text
+https://roboczogodziny.apps.grok.bot/api/mcp
 ```
 
-`GET` zwraca nazwę i listę narzędzi. `POST` przyjmuje JSON-RPC: `initialize`, `tools/list`, `tools/call`. Narzędzia to `info`, `szukaj` i `suma`. Lokalnie ten sam adres stawia `node web/serve.mjs` na `http://127.0.0.1:8766/api/mcp`.
+W Claude: Dostosuj, Konektory, Dodaj konektor niestandardowy, nazwa `roboczogodziny`, uwierzytelnianie bez logowania. W Cursorze ten sam adres w `mcpServers` jako `url`. W Claude Code:
+
+```bash
+claude mcp add --transport http roboczogodziny https://roboczogodziny.apps.grok.bot/api/mcp
+```
+
+To Streamable HTTP. `POST` przyjmuje jeden komunikat JSON-RPC (`initialize`, `tools/list`, `tools/call`). `GET` zwraca 405. Narzędzia to `info`, `szukaj` i `suma`. Lokalnie ten sam adres stawia `node web/serve.mjs` na `http://127.0.0.1:8766/api/mcp`.
 
 Katalog do API powstaje poleceniem `python3 mcp/build_index.py` i ląduje w `web/data/api-index.json`.
 
