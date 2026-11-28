@@ -48,9 +48,50 @@ def main() -> None:
         "puste_godziny": SNAPSHOT.null_hours,
         "katalog": proceedings,
     }
+    grupy, zakresy = group_rows()
     DEST.write_text(json.dumps(payload, ensure_ascii=False))
-    embed(payload)
-    print("wrote", DEST, "proceedings", len(proceedings))
+    embed({
+        **payload,
+        "kody": SNAPSHOT.codes,
+        "lesnictwa": SNAPSHOT.forestries,
+        "adresy": SNAPSHOT.addresses,
+        "pakiety": SNAPSHOT.packages,
+        "zakresy": zakresy,
+        "grupy": grupy,
+    })
+    print("wrote", DEST, "proceedings", len(proceedings), "groups", len(grupy))
+
+
+def group_rows() -> tuple[list, list]:
+    grupy: list = []
+    zakresy = [0]
+    for index in range(len(SNAPSHOT.proceedings)):
+        buckets: dict = {}
+        for row in SNAPSHOT.by_proc.get(index, []):
+            code = row[1]
+            forest = row[3] if len(row) > 3 else 0
+            address = row[4] if len(row) > 4 else 0
+            package = row[5] if len(row) > 5 else 0
+            if row[2] is None:
+                key = (code, forest, address, package, None)
+                slot = buckets.get(key)
+                if slot is None:
+                    buckets[key] = [1, 0.0]
+                else:
+                    slot[0] += 1
+            else:
+                hour = round(float(row[2]), 2)
+                key = (code, forest, address, package, hour)
+                slot = buckets.get(key)
+                if slot is None:
+                    buckets[key] = [1, float(row[2])]
+                else:
+                    slot[0] += 1
+                    slot[1] += float(row[2])
+        for (code, forest, address, package, hour), (count, total) in buckets.items():
+            grupy.append([code, forest, address, package, count, hour, round(total, 2)])
+        zakresy.append(len(grupy))
+    return grupy, zakresy
 
 
 if __name__ == "__main__":

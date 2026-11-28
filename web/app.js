@@ -57,6 +57,13 @@ fetch("data/snapshot-meta.json")
     state.data = data;
     state.hasHours = new Uint8Array(data.proceedings.length);
     for (const row of data.rows) state.hasHours[row[0]] = 1;
+    state.hay = data.proceedings.map((item) => fold([item[0], item[1], item[2], item[6] || "", item[3]].join(" ")));
+    state.folds = {
+      codes: data.codes.map(fold),
+      forestries: (data.forestries || []).map(fold),
+      addresses: (data.addresses || []).map(fold),
+      packages: (data.packages || []).map(fold),
+    };
     statusNode.hidden = true;
     tabs.hidden = false;
     document.querySelector("#stamp").textContent = data.stamp;
@@ -190,10 +197,10 @@ function renderTable() {
   let results = root.querySelector("#table-results");
   if (!input) {
     root.replaceChildren();
-    const search = el("label", "search", "Nadleśnictwo");
+    const search = el("label", "search", "Szukaj");
     input = document.createElement("input");
     input.id = "nadlesnictwo";
-    input.placeholder = "fragment nazwy, np. Podlaski";
+    input.placeholder = "kod, miejscowość, leśnictwo, adres, pakiet";
     input.addEventListener("input", () => {
       state.page = 0;
       state.summaryPage = 0;
@@ -206,12 +213,12 @@ function renderTable() {
     root.append(
       el("p", "lede"),
       search,
-      el("p", "caption", "Szuka wpisanego fragmentu w nazwie, miejscowości i tytule. Wielkość liter i polskie znaki nie mają znaczenia."),
+      el("p", "caption", "Szuka fragmentu w nazwie, miejscowości, tytule, województwie, roku, kodzie czynności, leśnictwie, adresie leśnym i pakiecie. Wielkość liter i polskie znaki nie mają znaczenia."),
       results,
     );
   }
-  root.querySelector(".lede").textContent = "Zakres " + rangeLabel() + ". W bazie jest " + pl(state.data.rows.length, 0) + " wierszy. Tabela otwiera je po nazwie nadleśnictwa.";
-  const filters = ["f-org", "f-city", "f-title", "f-code", "f-hours"].map((id) => {
+  root.querySelector(".lede").textContent = "Zakres " + rangeLabel() + ". W bazie jest " + pl(state.data.rows.length, 0) + " wierszy. Tabela otwiera je po fragmencie nazwy, kodu, miejscowości albo innego pola.";
+  const filters = ["f-org", "f-city", "f-title", "f-code", "f-forest", "f-address", "f-package", "f-hours"].map((id) => {
     const node = results.querySelector("#" + id);
     return node ? node.value : "";
   });
@@ -230,7 +237,7 @@ function renderTable() {
   };
   const needle = fold(query);
   if (!needle) {
-    results.append(el("p", "info", "Wpisz fragment nazwy. Samo otwarcie zakładki nie ładuje setek tysięcy wierszy."));
+    results.append(el("p", "info", "Wpisz fragment. Samo otwarcie zakładki nie ładuje setek tysięcy wierszy."));
     results.append(excelButton(null));
     restore();
     return;
@@ -243,7 +250,7 @@ function renderTable() {
   }
   const narrowed = shown.filter((row) => matchesFilters(row, filters));
   if (shown.length > 20000) {
-    results.append(el("p", "info", "Za dużo wierszy na raz. Dopisz dłuższy fragment nazwy."));
+    results.append(el("p", "info", "Za dużo wierszy na raz. Dopisz dłuższy fragment."));
     results.append(excelButton(null));
     return;
   }
@@ -278,26 +285,36 @@ function renderTable() {
   restore();
 }
 
+function rowMatches(row, needle) {
+  const folds = state.folds;
+  if ((folds.codes[row[1]] || "").includes(needle)) return true;
+  if ((folds.forestries[row[3] || 0] || "").includes(needle)) return true;
+  if ((folds.addresses[row[4] || 0] || "").includes(needle)) return true;
+  return (folds.packages[row[5] || 0] || "").includes(needle);
+}
+
 function matchingRows(needle) {
   const { proceedings, rows } = state.data;
   const wanted = [];
   const pick = new Uint8Array(proceedings.length);
+  const inRange = new Uint8Array(proceedings.length);
+  const { from, to } = range();
   for (let index = 0; index < proceedings.length; index += 1) {
-    const item = proceedings[index];
-    const published = item[4] || "";
-    const { from, to } = range();
+    const published = proceedings[index][4] || "";
     if ((from || to) && !published) continue;
     if (from && published < from) continue;
     if (to && published > to) continue;
-    const haystack = fold([item[0], item[1], item[2]].join(" "));
-    if (!haystack.includes(needle)) continue;
+    inRange[index] = 1;
+    if (!state.hay[index].includes(needle)) continue;
     pick[index] = 1;
     wanted.push(index);
   }
   const shown = [];
   for (const row of rows) {
-    if (!pick[row[0]]) continue;
+    if (!inRange[row[0]]) continue;
+    if (!pick[row[0]] && !rowMatches(row, needle)) continue;
     shown.push(viewRow(row));
+    if (shown.length > 20000) return shown;
   }
   for (const index of wanted) {
     if (state.hasHours[index]) continue;
@@ -345,11 +362,14 @@ function toggleSort(key) {
 }
 
 function matchesFilters(row, filters) {
-  const [org, city, title, code, hours] = filters;
+  const [org, city, title, code, forest, address, pack, hours] = filters;
   if (org && !fold(row.org).includes(fold(org))) return false;
   if (city && !fold(row.city).includes(fold(city))) return false;
   if (title && !fold(row.title).includes(fold(title))) return false;
   if (code && !fold(row.code).includes(fold(code))) return false;
+  if (forest && !fold(row.forest).includes(fold(forest))) return false;
+  if (address && !fold(row.address).includes(fold(address))) return false;
+  if (pack && !fold(row.package).includes(fold(pack))) return false;
   if (hours && !(row.hours != null && String(row.hours).includes(hours.replace(",", ".")))) return false;
   return true;
 }
@@ -361,6 +381,9 @@ function filterRow(values) {
     ["f-city", "Miejscowość zawiera"],
     ["f-title", "Postępowanie zawiera"],
     ["f-code", "Kod zawiera"],
+    ["f-forest", "Leśnictwo zawiera"],
+    ["f-address", "Adres zawiera"],
+    ["f-package", "Pakiet zawiera"],
     ["f-hours", "Godziny zawierają"],
   ];
   specs.forEach(([id, label], index) => {
