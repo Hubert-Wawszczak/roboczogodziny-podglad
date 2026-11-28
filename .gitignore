@@ -1,2 +1,5 @@
 /ezm/
 /agent-tools/
+/etl/raw/
+/etl/state/
+/etl/__pycache__/
