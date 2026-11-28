@@ -231,20 +231,24 @@ function renderTable() {
   const needle = fold(query);
   if (!needle) {
     results.append(el("p", "info", "Wpisz fragment nazwy. Samo otwarcie zakładki nie ładuje setek tysięcy wierszy."));
+    results.append(excelButton(null));
     restore();
     return;
   }
   const shown = matchingRows(needle);
   if (!shown.length) {
     results.append(el("p", "info", "Brak wierszy dla tego wyszukiwania."));
+    results.append(excelButton([]));
     return;
   }
   const narrowed = shown.filter((row) => matchesFilters(row, filters));
   if (shown.length > 20000) {
     results.append(el("p", "info", "Za dużo wierszy na raz. Dopisz dłuższy fragment nazwy."));
+    results.append(excelButton(null));
     return;
   }
   results.append(filterRow(filters));
+  results.append(excelButton(narrowed));
   const ordered = sortRows(narrowed);
   const pages = Math.max(1, Math.ceil(ordered.length / PAGE));
   state.page = Math.min(state.page, pages - 1);
@@ -748,6 +752,70 @@ function fold(value) {
     .replace(/[_\-.]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+const EXCEL_COLUMNS = [
+  ["Zamawiający", "org"],
+  ["Miejscowość", "city"],
+  ["Postępowanie", "title"],
+  ["Data publikacji", "pub"],
+  ["Termin ofert", "offer"],
+  ["Kod czynności", "code"],
+  ["Leśnictwo", "forest"],
+  ["Adres leśny", "address"],
+  ["Pakiet", "package"],
+  ["Roboczogodziny", "hours"],
+  ["Rok", "year"],
+];
+
+function excelButton(rows) {
+  const button = el("button", "export", "Pobierz Excel");
+  button.type = "button";
+  const ready = rows && rows.length && rows.length <= 20000;
+  button.disabled = !ready;
+  if (ready) {
+    button.addEventListener("click", () => downloadExcel(sortRows(rows)));
+  }
+  return button;
+}
+
+function xmlEscape(value) {
+  return String(value == null ? "" : value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function excelCell(value, numeric) {
+  if (numeric && value != null && value !== "" && Number.isFinite(Number(value))) {
+    return `<Cell><Data ss:Type="Number">${Number(value)}</Data></Cell>`;
+  }
+  return `<Cell><Data ss:Type="String">${xmlEscape(value)}</Data></Cell>`;
+}
+
+function downloadExcel(rows) {
+  const header = `<Row>${EXCEL_COLUMNS.map(([name]) => excelCell(name, false)).join("")}</Row>`;
+  const body = rows.map((row) => {
+    const cells = EXCEL_COLUMNS.map(([name, key]) => {
+      if (key === "pub" || key === "offer") return excelCell(formatDate(row[key]), false);
+      if (key === "hours" || key === "year") return excelCell(row[key], true);
+      return excelCell(row[key], false);
+    });
+    return `<Row>${cells.join("")}</Row>`;
+  }).join("");
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+<Worksheet ss:Name="Wiersze"><Table>${header}${body}</Table></Worksheet>
+</Workbook>`;
+  const blob = new Blob([xml], { type: "application/vnd.ms-excel" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "roboczogodziny.xls";
+  link.click();
+  URL.revokeObjectURL(url);
 }
 
 function el(tag, className, text) {
