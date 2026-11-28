@@ -12,8 +12,11 @@ from __future__ import annotations
 import html
 import json
 import re
+import threading
+import time
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
 from http.cookiejar import CookieJar
 from pathlib import Path
@@ -36,24 +39,42 @@ PHRASE_FOLDED = "gospodarki lesnej"
 USER_AGENT = "roboczogodziny-etl"
 CANDIDATE_EXT = {".xlsx", ".xls", ".xlsm", ".ods", ".csv", ".docx", ".doc", ".pdf", ".zip", ".7z", ".rar"}
 
-OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
+_thread = threading.local()
+
+
+def opener():
+    current = getattr(_thread, "opener", None)
+    if current is None:
+        current = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
+        _thread.opener = current
+    return current
 
 
 def fetch(url: str, dest: Path | None = None) -> bytes | None:
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with OPENER.open(request, timeout=180) as response:
-        if dest is None:
-            return response.read()
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        partial = dest.with_suffix(dest.suffix + ".part")
-        with partial.open("wb") as handle:
-            while True:
-                chunk = response.read(1 << 20)
-                if not chunk:
-                    break
-                handle.write(chunk)
-        partial.replace(dest)
-        return None
+    last_error = None
+    for attempt in range(4):
+        partial = None
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            with opener().open(request, timeout=90) as response:
+                if dest is None:
+                    return response.read()
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                partial = dest.with_suffix(dest.suffix + ".part")
+                with partial.open("wb") as handle:
+                    while True:
+                        chunk = response.read(1 << 20)
+                        if not chunk:
+                            break
+                        handle.write(chunk)
+                partial.replace(dest)
+                return None
+        except Exception as error:
+            last_error = error
+            if partial is not None and partial.exists():
+                partial.unlink()
+            time.sleep(2 * (attempt + 1))
+    raise last_error
 
 
 def plain(fragment: str) -> str:
@@ -62,18 +83,25 @@ def plain(fragment: str) -> str:
 
 
 def post_json(url: str, body: dict) -> dict:
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode(),
-        headers={
-            "User-Agent": USER_AGENT,
-            "Accept": "application/json",
-            "Content-Type": "application/json",
-            "Origin": "https://platformaofertowa.pl",
-        },
-    )
-    with OPENER.open(request, timeout=180) as response:
-        return json.loads(response.read())
+    last_error = None
+    for attempt in range(4):
+        try:
+            request = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode(),
+                headers={
+                    "User-Agent": USER_AGENT,
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                    "Origin": "https://platformaofertowa.pl",
+                },
+            )
+            with opener().open(request, timeout=90) as response:
+                return json.loads(response.read())
+        except Exception as error:
+            last_error = error
+            time.sleep(2 * (attempt + 1))
+    raise last_error
 
 
 def title_matches(title: str) -> bool:
@@ -137,6 +165,8 @@ def search_window(start: date, end: date, seen: set[str]) -> list[str]:
                 continue
             seen.add(identifier)
             found.append(identifier)
+        if offset and offset % 500 == 0:
+            print(f"window {start}..{end} offset {offset}/{total} hits {len(found)}", flush=True)
         offset += limit
         if not (payload.get("pagination") or {}).get("has_more"):
             break
@@ -146,12 +176,10 @@ def search_window(start: date, end: date, seen: set[str]) -> list[str]:
 def search_finished_ids() -> list[str]:
     found = []
     seen = set()
-    for year in range(2026, 2015, -1):
-        year_hits = search_window(date(year, 1, 1), date(year, 12, 31), seen)
-        found.extend(year_hits)
-        print(f"finished {year} phrase {len(year_hits)}", flush=True)
-        if not year_hits and year <= 2020:
-            break
+    year = 2026
+    year_hits = search_window(date(year, 1, 1), date(year, 12, 31), seen)
+    found.extend(year_hits)
+    print(f"finished {year} phrase {len(year_hits)}", flush=True)
     return found
 
 
@@ -271,10 +299,11 @@ def catalogued_titles() -> dict[str, int]:
     return titles
 
 
-def collect() -> list[dict]:
-    STATE.mkdir(parents=True, exist_ok=True)
-    known = catalogued_titles()
-    outcomes = []
+def identifier_list() -> list[str]:
+    done = STATE / "_ids.done"
+    cache = STATE / "_ids.txt"
+    if done.exists() and cache.exists():
+        return [line for line in cache.read_text().splitlines() if line]
     identifiers = []
     seen = set()
     for identifier in search_ids() + search_finished_ids():
@@ -282,32 +311,50 @@ def collect() -> list[dict]:
             continue
         seen.add(identifier)
         identifiers.append(identifier)
+    cache.write_text("\n".join(identifiers) + "\n")
+    done.write_text("ok\n")
+    return identifiers
+
+
+def collect_one(number: int, tender_id: str, total: int, known: dict[str, int]) -> dict:
+    state_path = STATE / f"{tender_id}.json"
+    if state_path.exists():
+        print(f"{number}/{total} cached {tender_id}", flush=True)
+        return json.loads(state_path.read_text())
+    info = proceeding_page(tender_id)
+    if not title_matches(info["title"]):
+        print(f"{number}/{total} skip phrase {tender_id}", flush=True)
+        return {"tender_id": tender_id, "rows": 0, "reason": "phrase_missing"}
+    title_key = fold_header(info["title"])
+    if title_key in known:
+        outcome = remember(info, [])
+        outcome["reason"] = "already_catalogued"
+        outcome["rows"] = 0
+        outcome["proceeding_index"] = known[title_key]
+        write_state(state_path, outcome, [])
+        print(f"{number}/{total} already catalogued {info['organization'][:40]}", flush=True)
+        return outcome
+    download_proceeding(info)
+    parsed = parse_local_directory(RAW / "pz" / tender_id) or []
+    outcome = remember(info, parsed)
+    print(f"{number}/{total} rows={outcome['rows']} {outcome['organization'][:40]}", flush=True)
+    return outcome
+
+
+def collect() -> list[dict]:
+    STATE.mkdir(parents=True, exist_ok=True)
+    known = catalogued_titles()
+    identifiers = identifier_list()
     print("found", len(identifiers), flush=True)
-    for number, tender_id in enumerate(identifiers, start=1):
-        state_path = STATE / f"{tender_id}.json"
-        if state_path.exists():
-            outcomes.append(json.loads(state_path.read_text()))
-            print(f"{number}/{len(identifiers)} cached {tender_id}", flush=True)
-            continue
-        info = proceeding_page(tender_id)
-        title_key = fold_header(info["title"])
-        if title_key in known:
-            outcome = remember(info, [])
-            outcome["reason"] = "already_catalogued"
-            outcome["rows"] = 0
-            outcome["proceeding_index"] = known[title_key]
-            write_state(state_path, outcome, [])
-            outcomes.append(outcome)
-            print(f"{number}/{len(identifiers)} already catalogued {info['organization'][:40]}", flush=True)
-            continue
-        download_proceeding(info)
-        parsed = parse_local_directory(RAW / "pz" / tender_id) or []
-        outcome = remember(info, parsed)
-        outcomes.append(outcome)
-        print(
-            f"{number}/{len(identifiers)} rows={outcome['rows']} {outcome['organization'][:40]}",
-            flush=True,
-        )
+    total = len(identifiers)
+    outcomes = []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [
+            pool.submit(collect_one, number, tender_id, total, known)
+            for number, tender_id in enumerate(identifiers, start=1)
+        ]
+        for future in as_completed(futures):
+            outcomes.append(future.result())
     return outcomes
 
 
@@ -351,6 +398,12 @@ def merge_snapshot() -> dict:
     skipped = 0
     for path in sorted(STATE.glob("*.json")):
         payload = json.loads(path.read_text())
+        if not title_matches(payload.get("title") or ""):
+            continue
+        published = str(payload.get("published") or "")
+        offer = str(payload.get("offer") or "")
+        if payload.get("year") != 2026 and not published.startswith("2026") and not offer.startswith("2026"):
+            continue
         key = catalog_key(payload.get("organization"), payload.get("title"))
         title_key = fold_header(payload.get("title"))
         index = payload.get("proceeding_index")
