@@ -2,4 +2,5 @@
 /agent-tools/
 /etl/raw/
 /etl/state/
+/etl/state-loc/
 /etl/__pycache__/
