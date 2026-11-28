@@ -33,7 +33,7 @@ SEARCH = "https://ezamowienia.gov.pl/mp-readmodels/api/Search/SearchTenders"
 DOCS = "https://ezamowienia.gov.pl/mp-readmodels/api/Search/GetTenderDocuments"
 DOWNLOAD = "https://ezamowienia.gov.pl/mp-readmodels/api/Tender/DownloadDocument"
 USER_AGENT = "roboczogodziny-etl"
-SHEET_EXT = {".xlsx", ".xls", ".xlsm", ".ods", ".csv"}
+SHEET_EXT = {".xlsx", ".xls", ".xlsm", ".ods", ".csv", ".docx", ".doc", ".pdf"}
 ARCHIVE_EXT = {".zip", ".7z", ".rar"}
 CANDIDATE_EXT = SHEET_EXT | ARCHIVE_EXT
 HEADER_SCAN = 80
@@ -60,7 +60,7 @@ def tokens(text: str) -> set[str]:
 
 
 def hours_rank(text: str) -> int | None:
-    compact = text.replace(" ", "")
+    compact = text.replace(" ", "").replace("-", "")
     words = tokens(text)
     if "roboczogodz" in compact:
         return 0
@@ -292,7 +292,7 @@ def column_kind(text: str) -> str | None:
     if code_rank(text) is not None:
         return "code"
     words = tokens(text)
-    if text in {"jednostka", "jedn miary", "jednostka miary", "jm"} or text.startswith("jedn "):
+    if text in {"jednostka", "jedn miary", "jednostka miary", "jm", "j m"} or text.startswith("jedn "):
         return "unit"
     if "ilosc" in words or text.startswith("rozmiar"):
         return "qty"
@@ -361,7 +361,9 @@ def rows_from_sheet(rows):
         if len(code) > 160:
             code = code[:160]
         parsed.append((code, hours))
-    return parsed or None
+    if not parsed:
+        return None
+    return parsed, "hours" if "hours" in columns else "unit"
 
 
 def read_csv(path: Path):
@@ -381,10 +383,68 @@ def read_csv(path: Path):
     return [row for row in csv.reader(text.splitlines(), delimiter=delimiter)]
 
 
+def pdf_hour_rows(path: Path):
+    completed = subprocess.run(
+        ["pdftotext", "-layout", str(path), "-"],
+        capture_output=True,
+    )
+    if completed.returncode != 0:
+        return None
+    text = completed.stdout.decode("utf-8", errors="replace")
+    head = fold_header("\n".join(text.splitlines()[:60]))
+    if "roboczo" not in head or "godzin" not in head:
+        return None
+    pattern = re.compile(
+        r"\b(HA|H|M3P|M3|TSZT|SZT|KMTR|HM|AR|KG|GODZ|RBG|RBH)\s+"
+        r"([\d][\d\s.,]*|-)\s+([\d][\d\s.,]*|-)\s+(\d+)\s+(\S+)\s*$",
+        re.IGNORECASE,
+    )
+    rows = []
+    for line in text.splitlines():
+        match = pattern.search(line.strip())
+        if not match:
+            continue
+        hours = match.group(3).strip()
+        code = code_text(match.group(5))
+        if not code:
+            continue
+        rows.append((code, None if hours in {"-", "–", "—"} else parse_decimal(hours)))
+    return rows or None
+
+
+def read_docx(path: Path):
+    from docx import Document
+    document = Document(str(path))
+    for index, table in enumerate(document.tables):
+        rows = [[cell.text for cell in row.cells] for row in table.rows]
+        yield f"table-{index}", rows
+
+
+def convert_doc(path: Path) -> Path:
+    dest = RAW / "_sheets" / f"{path.stem}.docx"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists() and dest.stat().st_size > 0:
+        return dest
+    subprocess.run(
+        ["soffice", "--headless", "--convert-to", "docx", "--outdir", str(dest.parent), str(path)],
+        capture_output=True, check=False,
+    )
+    produced = dest.parent / f"{path.stem}.docx"
+    return produced if produced.exists() else path
+
+
 def read_workbook(path: Path):
     suffix = path.suffix.lower()
     if suffix == ".csv":
         yield path.name, read_csv(path)
+        return
+    if suffix == ".docx":
+        yield from read_docx(path)
+        return
+    if suffix == ".doc":
+        converted = convert_doc(path)
+        if converted.suffix.lower() == ".docx":
+            yield from read_docx(converted)
         return
     from python_calamine import CalamineWorkbook
     workbook = CalamineWorkbook.from_path(str(path))
@@ -392,18 +452,32 @@ def read_workbook(path: Path):
         yield name, workbook.get_sheet_by_name(name).to_python()
 
 
+def extract_rar(path: Path, dest: Path) -> int:
+    completed = subprocess.run(
+        ["unrar", "x", "-o+", str(path), str(dest) + "/"],
+        capture_output=True,
+    )
+    return completed.returncode
+
+
 def extract_archives(path: Path, dest: Path, depth: int = 0):
     if depth > MAX_ARCHIVE_DEPTH:
         return "nested_limit"
     dest.mkdir(parents=True, exist_ok=True)
-    completed = subprocess.run(
-        ["7z", "x", "-y", f"-o{dest}", str(path),
-         "-ir!*.xlsx", "-ir!*.xls", "-ir!*.xlsm", "-ir!*.ods", "-ir!*.csv",
-         "-ir!*.zip", "-ir!*.7z", "-ir!*.rar"],
-        capture_output=True,
-    )
-    if completed.returncode != 0:
-        return "archive_error"
+    if path.suffix.lower() == ".rar":
+        code = extract_rar(path, dest)
+        if code not in {0, 1}:
+            return "archive_error"
+    else:
+        completed = subprocess.run(
+            ["7z", "x", "-y", f"-o{dest}", str(path),
+             "-ir!*.xlsx", "-ir!*.xls", "-ir!*.xlsm", "-ir!*.ods", "-ir!*.csv",
+             "-ir!*.docx", "-ir!*.doc", "-ir!*.pdf",
+             "-ir!*.zip", "-ir!*.7z", "-ir!*.rar"],
+            capture_output=True,
+        )
+        if completed.returncode != 0:
+            return "archive_error"
     files = [item for item in dest.rglob("*") if item.is_file()]
     total_bytes = 0
     for item in files:
@@ -435,10 +509,11 @@ def remember(parsed, seen_sheets):
 
 
 def readable_workbook(path: Path) -> Path:
+    if path.suffix.lower() in {".docx", ".doc", ".csv"}:
+        return path
     from python_calamine import CalamineWorkbook
     try:
-        if path.suffix.lower() != ".csv":
-            CalamineWorkbook.from_path(str(path))
+        CalamineWorkbook.from_path(str(path))
         return path
     except OSError:
         pass
@@ -457,32 +532,40 @@ def readable_workbook(path: Path) -> Path:
 
 
 def sheets_in_file(path: Path, seen_sheets):
+    if path.suffix.lower() == ".pdf":
+        try:
+            parsed = pdf_hour_rows(path)
+        except Exception:
+            return [], 0
+        if not parsed:
+            return [], 0
+        kept = remember(parsed, seen_sheets)
+        return ([(kept, "hours")] if kept else []), 1
     found = []
     try:
         for name, sheet in read_workbook(readable_workbook(path)):
             parsed = rows_from_sheet(sheet)
             if parsed:
-                found.append((name, parsed))
+                rows, mode = parsed
+                found.append((name, remember(rows, seen_sheets), mode))
     except Exception:
         return [], 0
-    primary = [parsed for name, parsed in found if "opcja" not in fold_header(name)]
-    chosen = primary or [parsed for _name, parsed in found]
-    rows = []
-    for parsed in chosen:
-        rows.extend(remember(parsed, seen_sheets))
-    return rows, 1 if found or rows else 0
+    primary = [item for item in found if "opcja" not in fold_header(item[0])]
+    chosen = primary or found
+    kept = [(rows, mode) for _name, rows, mode in chosen if rows]
+    return kept, 1 if found else 0
 
 
 def sheets_in_tree(path: Path, seen_sheets):
-    rows = []
+    kept = []
     opened = 0
     for file in path.rglob("*"):
         if not file.is_file() or file.suffix.lower() not in SHEET_EXT:
             continue
         parsed, count = sheets_in_file(file, seen_sheets)
         opened += count
-        rows.extend(parsed)
-    return rows, opened
+        kept.extend(parsed)
+    return kept, opened
 
 
 def safe_name(document_id: str, document: dict) -> str:
@@ -528,13 +611,15 @@ def process_tender(tender, proceeding_index: int | None) -> dict:
         return outcome
     published = [item for item in documents if item.get("tenderDocumentState") == "Published"]
     candidates = [item for item in published if extension_of(item) in CANDIDATE_EXT]
-    office = [item for item in published if extension_of(item) in {".pdf", ".doc", ".docx"}]
+    office = [item for item in published if extension_of(item) == ".pdf"]
     outcome["files"] = len(candidates)
     if not candidates:
         outcome["reason"] = "pdf_only" if office or published else "no_candidate"
         write_state(state_path, outcome, [])
         return outcome
     collected = []
+    hour_rows = []
+    unit_rows = []
     opened = 0
     saw_archive_error = False
     saw_nested = False
@@ -558,7 +643,8 @@ def process_tender(tender, proceeding_index: int | None) -> dict:
                 status = extract_archives(path, extract_dir)
                 parsed, count = sheets_in_tree(extract_dir, seen_sheets)
                 opened += count
-                collected.extend(parsed)
+                for rows, mode in parsed:
+                    (hour_rows if mode == "hours" else unit_rows).extend(rows)
                 if count == 0 and status == "archive_error":
                     saw_archive_error = True
                 elif count == 0 and status == "nested_limit":
@@ -566,9 +652,11 @@ def process_tender(tender, proceeding_index: int | None) -> dict:
             elif suffix in SHEET_EXT:
                 parsed, count = sheets_in_file(path, seen_sheets)
                 opened += count
-                collected.extend(parsed)
+                for rows, mode in parsed:
+                    (hour_rows if mode == "hours" else unit_rows).extend(rows)
         except Exception:
             saw_archive_error = True
+    collected = hour_rows or unit_rows
     if collected and proceeding_index is not None:
         outcome["rows"] = len(collected)
         outcome["reason"] = None
@@ -674,6 +762,14 @@ def write_audit(outcomes):
             handle.write(json.dumps(public, ensure_ascii=False) + "\n")
 
 
+def write_audit_from_state():
+    outcomes = []
+    for path in sorted(STATE.glob("*.json")):
+        outcomes.append(json.loads(path.read_text()))
+    write_audit(outcomes)
+    return outcomes
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--max", type=int, default=0)
@@ -692,8 +788,8 @@ def main():
         outcome = process_tender(tender, index)
         outcomes.append(outcome)
         print(f"{number}/{len(gap)} rows={outcome['rows']} reason={outcome['reason']} {outcome['organization'][:40]}", flush=True)
-    write_audit(outcomes)
-    done = [item for item in outcomes if item["rows"] or item["reason"]]
+    outcomes = write_audit_from_state()
+    done = [item for item in outcomes if item.get("rows") or item.get("reason")]
     print("audited", len(done), "with_rows", sum(1 for item in outcomes if item["rows"]), flush=True)
     if args.merge and (args.max == 0):
         added, parts = merge(meta)
