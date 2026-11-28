@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Roboczogodziny</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <section class="side-card">
+      <p class="side-label">Zakres</p>
+      <h2>Wszystkie lata</h2>
+      <p id="phrase">Fraza: Gospodarki Leśnej</p>
+      <p class="side-meta" id="stamp"></p>
+    </section>
+    <p class="side-label">Data publikacji</p>
+    <label class="field">Publikacja od<input id="date-from" type="date"></label>
+    <label class="field">Publikacja do<input id="date-to" type="date"></label>
+    <p class="side-note">Pusty zakres obejmuje cały zrzut. Odświeżenie z e-Zamówień zostaje w lokalnej aplikacji.</p>
+  </aside>
+  <main>
+    <p id="status" class="status">Wczytywanie zrzutu bazy…</p>
+    <nav class="tabs" hidden id="tabs">
+      <button type="button" class="tab active" data-tab="overview">Przegląd</button>
+      <button type="button" class="tab" data-tab="charts">Wykresy</button>
+      <button type="button" class="tab" data-tab="table">Tabela</button>
+    </nav>
+    <section id="overview" class="panel"></section>
+    <section id="charts" class="panel" hidden></section>
+    <section id="table" class="panel" hidden></section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
