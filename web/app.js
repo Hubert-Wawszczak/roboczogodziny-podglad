@@ -40,18 +40,16 @@ for (const id of ["date-from", "date-to"]) {
   });
 }
 
-Promise.all([
-  fetch("data/snapshot-a.json").then((response) => {
+fetch("data/snapshot-meta.json")
+  .then((response) => {
     if (!response.ok) throw new Error(String(response.status));
     return response.json();
-  }),
-  fetch("data/snapshot-b.json").then((response) => {
-    if (!response.ok) throw new Error(String(response.status));
+  })
+  .then((data) => Promise.all(data.parts.map((name) => fetch("data/" + name).then((response) => {
+    if (!response.ok) throw new Error(name);
     return response.json();
-  }),
-])
-  .then(([data, extra]) => {
-    data.rows = data.rows.concat(extra.rows);
+  }))).then((parts) => {
+    data.rows = parts.flat();
     state.data = data;
     state.hasHours = new Uint8Array(data.proceedings.length);
     for (const row of data.rows) state.hasHours[row[0]] = 1;
@@ -60,7 +58,7 @@ Promise.all([
     document.querySelector("#stamp").textContent = data.stamp;
     document.querySelector("#phrase").textContent = "Fraza: " + data.phrase;
     render();
-  })
+  }))
   .catch(() => {
     statusNode.textContent = "Nie udało się wczytać zrzutu bazy.";
   });
