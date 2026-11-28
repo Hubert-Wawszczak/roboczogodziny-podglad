@@ -11,6 +11,25 @@ from server import SNAPSHOT, proceeding_view
 
 ROOT = Path(__file__).resolve().parents[1]
 DEST = ROOT / "web" / "data" / "api-index.json"
+HANDLER = ROOT / "web" / "api" / "mcp.js"
+START = "// CATALOG-START"
+END = "// CATALOG-END"
+
+
+def embed(payload: dict) -> None:
+    text = HANDLER.read_text()
+    block = (
+        START
+        + "\nconst CATALOG = "
+        + json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
+        + ";\n"
+        + END
+    )
+    if START not in text or END not in text:
+        raise SystemExit("brak znaczników katalogu w web/api/mcp.js")
+    pre, rest = text.split(START, 1)
+    _, post = rest.split(END, 1)
+    HANDLER.write_text(pre + block + post)
 
 
 def main() -> None:
@@ -30,6 +49,7 @@ def main() -> None:
         "katalog": proceedings,
     }
     DEST.write_text(json.dumps(payload, ensure_ascii=False))
+    embed(payload)
     print("wrote", DEST, "proceedings", len(proceedings))
 
 
