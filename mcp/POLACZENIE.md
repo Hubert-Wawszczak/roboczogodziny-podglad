@@ -16,7 +16,21 @@ W Claude: Dostosuj, Konektory, Dodaj konektor niestandardowy, nazwa `roboczogodz
 claude mcp add --transport http roboczogodziny https://roboczogodziny.apps.grok.bot/api/mcp
 ```
 
-To Streamable HTTP. `POST` przyjmuje jeden komunikat JSON-RPC (`initialize`, `tools/list`, `tools/call`). `GET` zwraca 405. Narzędzia to `info`, `szukaj` i `suma`. Lokalnie ten sam adres stawia `node web/serve.mjs` na `http://127.0.0.1:8766/api/mcp`.
+To Streamable HTTP. `POST` przyjmuje jeden komunikat JSON-RPC (`initialize`, `tools/list`, `tools/call`). `GET` zwraca 405. Narzędzia to `info`, `szukaj` i `suma`.
+
+`szukaj` i `suma` biorą `tekst` albo listę `filtry` z polami `typ` i `wartosc`. Typy: `organizacja`, `miejscowosc`, `tytul`, `wojewodztwo`, `rok`, `kod`, `lesnictwo`, `adres`, `pakiet`. Do tego `data_od`, `data_do`, `skladanie_od`, `skladanie_do`, `godziny_od`, `godziny_do` i `tylko_puste`. Różne typy muszą pasować razem. Kilka wartości jednego typu, albo lista w polu o tej nazwie, wystarczy że pasuje jedna. Każde postępowanie w wyniku ma `kody` i `liczba_kodow`.
+
+```json
+{
+  "filtry": [
+    {"typ": "miejscowosc", "wartosc": "Bircza"},
+    {"typ": "kod", "wartosc": "ŁR-KOSZR"},
+    {"typ": "kod", "wartosc": "GODZ"}
+  ]
+}
+```
+
+Lokalnie ten sam adres stawia `node web/serve.mjs` na `http://127.0.0.1:8766/api/mcp`.
 
 Katalog do API powstaje poleceniem `python3 mcp/build_index.py`. Ląduje w `web/data/api-index.json` i jest wklejany do `web/api/mcp.js`, bo funkcja hosta nie może pobrać tego pliku osobnym żądaniem.
 
